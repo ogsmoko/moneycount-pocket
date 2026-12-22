@@ -2,8 +2,11 @@ import {
   blank, validate, periodKey, periodBounds, monthShift, today, addDays, cents,
   totals, types, quickParse, goalBalance, debtBalance, transfer,
 } from './model.js';
+import {sameState, mergeStates, pairDevice, fetchCloud, saveCloud, revokeDevice} from './sync.js';
 
 const STORE = 'moneycount-pocket-v1';
+const DEVICE = 'moneycount-sync-device-v1';
+const SYNC_BASE = 'moneycount-sync-base-v1';
 const $ = selector => document.querySelector(selector);
 const main = $('#main');
 const modal = $('#modal');
@@ -30,6 +33,12 @@ let filter = '';
 let saveForm;
 let offline = false;
 let storageChanged = false;
+let cloudToken = '';
+let cloudBase = null;
+let cloudConflict = null;
+let cloudBusy = false;
+let cloudTimer;
+let cloudStatus = 'Устройство пока не подключено.';
 const links = {
   overview: ['Обзор', 'home'], entries: ['Журнал', 'list'], plan: ['Бюджет', 'plan'],
   settings: ['Настройки', 'settings'],
@@ -81,6 +90,10 @@ function commit(update) {
   localStorage.setItem(STORE, snapshot);
   serialized = snapshot;
   state = next;
+  if (cloudToken) {
+    setCloudStatus('Изменения сохранены на устройстве. Синхронизирую…');
+    scheduleCloud();
+  }
 }
 function notify(message) {
   clearTimeout(toastTimer);
@@ -223,6 +236,11 @@ function budget(view) {
 function settings() {
   const installed = navigator.standalone || matchMedia('(display-mode: standalone)').matches;
   return heading('Настройки') + `<div class="grid">
+    ${section('Приватная синхронизация', `<p id="cloud-status" class="empty" role="status">${esc(cloudStatus)}</p>
+      <div class="actions">${cloudToken ?
+        button('cloud-sync', 'Синхронизировать', 'primary') + button('cloud-disconnect', 'Отключить') :
+        button('cloud-connect', 'Подключить устройство', 'primary')}
+        ${cloudConflict ? button('cloud-resolve', 'Разобрать конфликт') : ''}</div>`)}
     ${section('Резервная копия', `<p class="empty">Операции хранятся в этом экземпляре приложения. JSON-копию можно восстановить после переустановки или перенести на другой телефон.</p><div class="actions">${button('export', 'Сохранить копию', 'primary')}${button('import', 'Импорт из файла')}${readError ? button('raw', 'Выбрать исходную запись') : ''}</div>`)}
     ${section('Установка на iPhone', empty(installed ? 'Приложение открыто с экрана «Домой».' :
       'Открой страницу в Safari. В меню «Поделиться» выбери «На экран Домой», включи «Открывать как веб‑приложение» и нажми «Добавить».') +
@@ -482,15 +500,20 @@ fileInput.addEventListener('change', async () => {
   }
 });
 
-form.addEventListener('submit', event => {
+form.addEventListener('submit', async event => {
   event.preventDefault();
+  const submit = form.querySelector('[type="submit"]');
+  if (!submit || submit.disabled) return;
+  submit.disabled = true;
   try {
-    saveForm(new FormData(form));
+    await saveForm(new FormData(form));
     modal.close();
     render();
   } catch (problem) {
     error.textContent = problem.message;
     error.hidden = false;
+  } finally {
+    submit.disabled = false;
   }
 });
 modal.addEventListener('close', () => {
@@ -559,6 +582,11 @@ document.addEventListener('click', event => {
       if (raw) download(raw, 'MoneyCount-recovery.json');
     },
     import: () => { if (!readError) fileInput.click(); },
+    'cloud-connect': cloudConnect,
+    'cloud-sync': () => { void syncNow(); },
+    'cloud-disconnect': cloudDisconnect,
+    'cloud-resolve': cloudResolve,
+    'cloud-keep': () => { void keepLocal(); },
   };
   try { actions[action]?.(); }
   catch (problem) { notify(problem.message); }
@@ -568,8 +596,14 @@ window.addEventListener('hashchange', () => {
   window.scrollTo(0, 0);
 });
 window.addEventListener('storage', event => {
+  if (event.key === DEVICE || event.key === SYNC_BASE) {
+    readCloud();
+    if (route() === 'settings' && !modal.open) render();
+    return;
+  }
   if (event.key !== STORE && event.key !== null) return;
   if (!modal.open) { read(); render(); }
+  scheduleCloud();
 });
 let lastDate = today();
 function refreshDate() {
@@ -583,10 +617,182 @@ document.addEventListener('visibilitychange', refreshDate);
 setInterval(refreshDate, 60000);
 $('#settings').innerHTML = icon('settings');
 read();
+readCloud();
 render();
+scheduleCloud(0);
+window.addEventListener('online', () => scheduleCloud(0));
+window.addEventListener('pageshow', () => scheduleCloud(0));
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden) scheduleCloud(0);
+});
+setInterval(() => { if (!document.hidden) void syncNow(); }, 45000);
 if ('serviceWorker' in navigator && isSecureContext) {
   navigator.serviceWorker.register('sw.js').then(() => navigator.serviceWorker.ready).then(() => {
     offline = true;
     if (route() === 'settings') render();
   }).catch(() => {});
+}
+
+function readCloud() {
+  try {
+    const token = localStorage.getItem(DEVICE);
+    cloudToken = /^[a-f0-9]{64}$/.test(token || '') ? token : '';
+    cloudBase = cloudToken ? JSON.parse(localStorage.getItem(SYNC_BASE) || 'null') : null;
+    if (cloudBase?.state) validate(cloudBase.state);
+    cloudStatus = cloudToken ? 'Ожидаю синхронизацию…' : 'Устройство пока не подключено.';
+  } catch {
+    cloudBase = null;
+    cloudStatus = 'Не удалось прочитать настройки синхронизации.';
+  }
+}
+
+function setCloudStatus(message) {
+  cloudStatus = message;
+  const line = $('#cloud-status');
+  if (line) line.textContent = message;
+}
+function scheduleCloud(delay = 850) {
+  if (!cloudToken || cloudConflict) return;
+  clearTimeout(cloudTimer);
+  cloudTimer = setTimeout(() => { void syncNow(); }, delay);
+}
+function cloudConnectionExists(token) {
+  return token === cloudToken && localStorage.getItem(DEVICE) === token;
+}
+function canApplyCloud(token) {
+  return cloudConnectionExists(token) && !modal.open && !readError &&
+    localStorage.getItem(STORE) === serialized;
+}
+function storeSynced(snapshot, localMayHaveChanged = false) {
+  if (!localMayHaveChanged && !sameState(state, snapshot.state)) {
+    const next = JSON.stringify(snapshot.state);
+    localStorage.setItem(STORE, next);
+    serialized = next;
+    state = snapshot.state;
+    render();
+  }
+  localStorage.setItem(SYNC_BASE, JSON.stringify(snapshot));
+  cloudBase = snapshot;
+  setCloudStatus('Синхронизировано в ' + new Date().toLocaleTimeString('ru', {hour: '2-digit', minute: '2-digit'}));
+}
+async function syncNow() {
+  if (!cloudToken || cloudConflict || cloudBusy || modal.open || readError || document.hidden) return;
+  if (!navigator.onLine) {
+    setCloudStatus('Нет сети. Изменения сохранены на устройстве.');
+    return;
+  }
+  const token = cloudToken;
+  cloudBusy = true;
+  let retry = false;
+  try {
+    const remote = await fetchCloud(token);
+    if (!canApplyCloud(token)) return;
+    const start = serialized;
+    const localAtStart = state;
+    const {state: merged, conflicts} = mergeStates(cloudBase?.state, localAtStart, remote.state);
+    if (conflicts.length) {
+      cloudConflict = {...remote, start};
+      setCloudStatus('В облаке и на телефоне есть разные правки. Выбери, какую копию оставить.');
+      if (route() === 'settings') render();
+      else notify('Для синхронизации выбери копию в настройках.');
+      return;
+    }
+    if (sameState(merged, remote.state)) {
+      storeSynced(remote);
+      return;
+    }
+    const saved = await saveCloud(token, remote.revision, merged);
+    if (!cloudConnectionExists(token)) return;
+    const stillCurrent = start === serialized && canApplyCloud(token);
+    if (stillCurrent || sameState(localAtStart, merged)) {
+      storeSynced({revision: saved.revision, state: merged}, !stillCurrent);
+    }
+    retry = !stillCurrent;
+  } catch (problem) {
+    retry = problem.status === 409;
+    setCloudStatus(problem.status === 401 ? problem.message :
+      'Синхронизация пока недоступна. Изменения сохранены на устройстве.');
+  } finally {
+    cloudBusy = false;
+    if (retry) scheduleCloud(1200);
+  }
+}
+
+function cloudConnect() {
+  dialog('Подключить устройство',
+    input('code', 'Одноразовый код', '', 'required maxlength="36" autocapitalize="off" autocomplete="off" spellcheck="false"') +
+    empty('После подключения MoneyCount загружает правки при открытии и синхронизирует операции, когда есть интернет.'),
+    async data => {
+      form.elements.code.disabled = true;
+      let token;
+      try { token = await pairDevice(data.get('code')); }
+      finally { form.elements.code.disabled = false; }
+      localStorage.removeItem(SYNC_BASE);
+      localStorage.setItem(DEVICE, token);
+      cloudToken = token;
+      cloudBase = null;
+      cloudConflict = null;
+      setCloudStatus('Подключено. Загружаю копию…');
+      scheduleCloud(400);
+    }, 'Подключить');
+}
+function cloudDisconnect() {
+  dialog('Отключить синхронизацию?',
+    empty('Ключ этого устройства будет отозван. Его локальный журнал останется доступен.'),
+    async () => {
+      try { await revokeDevice(cloudToken); } catch (problem) {
+        if (problem.status !== 401) throw new Error('Подключись к интернету, чтобы отозвать ключ устройства.');
+      }
+      localStorage.removeItem(DEVICE);
+      localStorage.removeItem(SYNC_BASE);
+      cloudToken = '';
+      cloudBase = null;
+      cloudConflict = null;
+      setCloudStatus('Устройство отключено.');
+    }, 'Отключить');
+}
+function cloudResolve() {
+  dialog('Выбери версию бюджета',
+    empty('Правки пересекаются. Перед выбором можно сохранить локальную копию в JSON.'),
+    () => {
+      const snapshot = cloudConflict;
+      if (snapshot.start !== serialized || localStorage.getItem(STORE) !== serialized) {
+        cloudConflict = null;
+        scheduleCloud();
+        throw new Error('Локальная копия изменилась. Закрой окно и повтори синхронизацию.');
+      }
+      cloudConflict = null;
+      storeSynced(snapshot);
+    }, 'Загрузить облачную', button('export', 'Сохранить локальную копию') + button('cloud-keep', 'Оставить локальную'));
+}
+async function keepLocal() {
+  const snapshot = cloudConflict;
+  if (!snapshot || cloudBusy) return;
+  if (snapshot.start !== serialized || localStorage.getItem(STORE) !== serialized) {
+    cloudConflict = null;
+    modal.close();
+    scheduleCloud();
+    notify('Локальная копия изменилась. Сверяю версии заново.');
+    return;
+  }
+  cloudBusy = true;
+  const token = cloudToken;
+  const current = structuredClone(state);
+  const start = serialized;
+  try {
+    const saved = await saveCloud(token, snapshot.revision, current);
+    if (!cloudConnectionExists(token)) return;
+    cloudConflict = null;
+    storeSynced({revision: saved.revision, state: current}, true);
+    modal.close();
+    render();
+    if (start !== serialized) scheduleCloud();
+  } catch (problem) {
+    if (problem.status === 409) {
+      modal.close();
+      cloudConflict = null;
+      scheduleCloud();
+    }
+    notify(problem.message || 'Синхронизация временно недоступна.');
+  } finally { cloudBusy = false; }
 }

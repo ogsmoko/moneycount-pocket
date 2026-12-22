@@ -1,12 +1,12 @@
-const CACHE = 'moneycount-pocket-v3';
-const SHELL = ['./', 'index.html', 'styles.css', 'app.js', 'model.js', 'manifest.webmanifest',
+const CACHE = 'moneycount-pocket-v4';
+const SHELL = ['./', 'index.html', 'styles.css', 'app.js', 'model.js', 'sync.js', 'manifest.webmanifest',
   'icon-180.png', 'icon-192.png', 'icon-512.png', 'icon-maskable.png'];
 const allowed = new Set(SHELL.map(file => new URL(file, self.registration.scope).href));
 
 self.addEventListener('install', event => {
   event.waitUntil(caches.open(CACHE).then(cache =>
     cache.addAll(SHELL.map(file => new Request(file, {cache: 'reload'})))
-  ));
+  ).then(() => self.skipWaiting()));
 });
 self.addEventListener('activate', event => {
   event.waitUntil(caches.keys().then(keys => Promise.all(keys
