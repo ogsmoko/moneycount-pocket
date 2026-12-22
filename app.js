@@ -134,6 +134,8 @@ function envelope(line, allowPay = false) {
   return `<div class="row">
     <button class="row-main row-button" data-action="limit" data-id="${esc(line.id)}">
       <strong>${esc(line.name)}</strong><small>${limit}${due ? ' · ' + due : ''}</small>
+      ${line.monthly != null ? `<small>Около ${money(line.monthly)} BYN в месяц</small>` : ''}
+      ${line.note ? `<small>${esc(line.note)}</small>` : ''}
     </button>
     ${allowPay && line.left > 0 ? button('pay', 'Оплатить', 'text-button', line.id) :
       `<div class="row-value ${line.left < 0 ? 'danger' : ''}">${line.left === null ? '—' : money(line.left)}<small>${line.left === null ? '' : 'осталось'}</small></div>`}
@@ -148,19 +150,28 @@ function overview(view) {
       <section class="card hero">
         <div class="hero-title">${icon('plan')} <span class="hero-label">Доступно в этом периоде</span></div>
         <strong class="hero-amount">${number}</strong>
-        ${view.plan.opening === null ? button('opening', 'Указать остаток на начало', 'text-button') : `<small>Остаток на начало ${money(view.plan.opening)} BYN</small>`}
+        ${view.plan.opening === null ? button('opening', 'Указать остаток на начало', 'text-button') : `<small>Остаток ${view.plan.asOf ? 'на ' + day(view.plan.asOf) : 'на начало периода'} · ${money(view.plan.opening)} BYN</small>`}
         <div class="hero-meta"><div><small>Доход за период</small><strong>${money(view.income)} BYN</strong></div><div><small>Расход за период</small><strong>${money(view.spent)} BYN</strong></div></div>
       </section>
+      ${view.plan.cash?.length ? section('Где лежали деньги · ' + day(view.plan.asOf || periodBounds(key)[0]),
+        view.plan.cash.map(item => amountRow(item.name, item.amount, item.currency)).join('') +
+        '<p class="caption muted">Срез на указанную дату. Новые операции меняют общий остаток в BYN.</p>') : ''}
       ${section('Быстрая запись', `<form id="quick" class="quick"><input name="quick" autocomplete="off" aria-label="Текст операции" placeholder="Кофе 7,50; бенз 60" required maxlength="1000"><button class="primary" type="submit">Разобрать</button></form>
         <p class="caption muted">Проверь сумму и категорию перед сохранением.</p><p id="quick-error" class="error" role="alert" hidden></p>`)}
       ${section('Последние операции', latest(view.entries).slice(0, 4).map(entryRow).join('') || empty('Новых записей в этом периоде пока нет.'), '<a class="text-button" href="#entries">Журнал</a>')}
     </div>
     <div class="stack">
+      ${view.receipts.length ? section('Ожидаемые поступления', view.receipts.map(item =>
+        amountRow(item.name, item.left || item.amount, 'BYN', item.left === 0 ? 'Получено' :
+          item.note || (item.date ? day(item.date) : 'Срок уточняется'),
+        item.left > 0 ? button('receive', 'Получено', 'text-button', item.id) : '')).join('') +
+        `<p class="caption muted">С ожидаемыми поступлениями · ${money(view.free + view.confirmed)} BYN
+        ${view.unsettled ? `<br>При поступлении всех сумм · ${money(view.free + view.confirmed + view.unsettled)} BYN` : ''}</p>`) : ''}
       ${section('Повседневный бюджет', `<div class="metrics">${metric('В день, BYN', daily)}${metric('Остаток, BYN', view.dailyLeft === null ? '—' : money(view.dailyLeft))}</div>
         <p class="caption muted">${view.dailyLeft === null ? 'Задай лимиты для повседневных категорий.' : view.days ? `До конца периода ${view.days} дн. В расчёт входят повседневные категории с лимитом.` : 'Дневной лимит доступен для текущего периода.'}</p>`, '<a class="text-button" href="#plan">План</a>')}
       ${section('Прогноз на конец периода', view.projected === null ?
         empty('Укажи остаток на начало и план дохода, чтобы увидеть прогноз.') :
-        `<div class="metric"><strong>${money(view.projected)} BYN</strong></div><p class="caption muted">Доступные деньги плюс ожидаемый доход за вычетом невыполненных лимитов.</p>`,
+        `<div class="metric"><strong>${money(view.projected)} BYN</strong></div><p class="caption muted">Остаток с учётом ожидаемых поступлений и лимитов. Суммы с неопределённым сроком в прогноз не входят.</p>`,
         button('opening', 'Настроить', 'text-button'))}
       ${section('Расходы по дням', chart(view.entries))}
       ${section('Платежи по плану', upcoming.slice(0, 4).map(line => envelope(line, true)).join('') || empty('В этом периоде нет неоплаченных платежей со сроком.'))}
@@ -169,6 +180,10 @@ function overview(view) {
 }
 function historical(view) {
   return view.plan.history ? '<p class="notice">Архивный период. Это данные переноса из прежней версии MoneyCount.</p>' : '';
+}
+function amountRow(name, amount, currency, detail = '', action = '') {
+  return `<div class="row"><span class="row-main"><strong>${esc(name)}</strong>${detail ? `<small>${esc(detail)}</small>` : ''}</span>
+    <span class="row-value">${money(amount)} <small>${currency}</small></span>${action}</div>`;
 }
 function journal(view) {
   return heading('Журнал') + period() + historical(view) + section('Операции', `
@@ -187,7 +202,8 @@ function results(view) {
 }
 function budget(view) {
   return heading('Бюджет') + period() + historical(view) + `<div class="grid"><div class="stack">
-    ${section('Деньги на начало', empty(view.plan.opening === null ? 'Введи доступные деньги на 10-е число периода, без средств, уже отложенных в цели.' : `${money(view.plan.opening)} BYN · сумма без резервов`), button('opening', 'Изменить', 'text-button'))}
+    ${section('Исходный остаток', empty(view.plan.opening === null ? 'Введи доступные деньги на начало периода, без средств, уже отложенных в цели.' :
+      `${money(view.plan.opening)} BYN${view.plan.asOf ? ' на ' + day(view.plan.asOf) : ''} · сумма без резервов`), button('opening', 'Изменить', 'text-button'))}
     ${section('Категории', view.envelopes.map(line => envelope(line)).join('') +
       '<div class="actions">' + button('category', 'Категория') + button('transfer', 'Перенести лимит') +
       (Object.keys(view.plan.limits).length === 0 && state.plans[monthShift(key, -1)] &&
@@ -200,7 +216,7 @@ function budget(view) {
         <span class="row-value">${money(saved)}<small>BYN</small></span></button>
         ${goal.target ? `<progress class="progress" aria-label="${esc(goal.name)}" value="${Math.min(saved, goal.target)}" max="${goal.target}"></progress>` : ''}`;
     }).join('') || empty('Создай цель, чтобы отдельно учитывать деньги, которые ты отложил.'), button('goal', 'Добавить', 'text-button'))}
-    ${section('Долги', state.debts.map(debt => `<button class="row row-button" data-action="debt" data-id="${esc(debt.id)}"><span class="row-main"><strong>${esc(debt.name)}</strong><small>${debt.history ? 'Архивный остаток · ' : 'Основной долг · '}с ${day(debt.from)}</small></span><span class="row-value">${money(debtBalance(state.entries, debt))}<small>BYN</small></span></button>`).join('') ||
+    ${section('Долги', state.debts.map(debt => `<button class="row row-button" data-action="debt" data-id="${esc(debt.id)}"><span class="row-main"><strong>${esc(debt.name)}</strong><small>${debt.history ? 'Архивный остаток · ' : debt.estimated ? 'Примерный остаток · ' : 'Основной долг · '}${day(debt.from)}</small>${debt.priority ? '<small>Высокий приоритет</small>' : ''}</span><span class="row-value">${money(debtBalance(state.entries, debt))}<small>BYN</small></span></button>`).join('') ||
       empty('Добавь основной долг. В платеже можно указать, сколько из суммы пошло на его погашение.'), button('debt', 'Добавить', 'text-button'))}
   </div></div>`;
 }
@@ -291,7 +307,11 @@ function entryDialog(original, preset = {}) {
           }
         }
       }
-      if (type === 'income' && original?.source) next.source = original.source;
+      if (type === 'income' && entry.source) next.source = entry.source;
+      if (type === 'income' && entry.receipt) {
+        if (periodKey(next.date) !== key) throw new Error('Дата должна попадать в период ожидаемого поступления.');
+        next.receipt = entry.receipt;
+      }
       saveEntry(next, original);
       notify('Операция сохранена');
     }, 'Сохранить', original ? button('delete', 'Удалить', 'text-button danger', entry.id) : '');
@@ -305,15 +325,22 @@ function updateEntryFields() {
   $('#principal').hidden = type !== 'expense' || !form.elements.debt.value;
 }
 function openingDialog() {
-  dialog('Деньги на этот период', amountInput('opening', 'Доступно на 10-е число, BYN', state.plans[key]?.opening, false) +
-    amountInput('expected', 'План дохода на период, BYN', state.plans[key]?.expected, false) +
-    empty('В начальный остаток не входят деньги, уже отложенные в резервы.'),
+  const reference = state.plans[key]?.asOf;
+  dialog('Деньги на этот период', amountInput('opening', reference ? 'Остаток на ' + day(reference) + ', BYN' : 'Доступно на 10-е число, BYN', state.plans[key]?.opening, false) +
+    (state.plans[key]?.receipts?.length ? '' : amountInput('expected', 'План дохода на период, BYN', state.plans[key]?.expected, false)) +
+    empty(state.plans[key]?.cash?.length ? 'Если изменить сумму в BYN, разбивка рублёвого остатка будет заменена общей суммой.' :
+      'В начальный остаток не входят деньги, уже отложенные в резервы.'),
     data => commit(draft => {
       const value = data.get('opening').trim();
-      const expected = data.get('expected').trim();
+      const expected = data.get('expected')?.trim();
       const plan = planOf(draft);
-      plan.opening = value ? cents(value, true) : null;
-      plan.expected = expected ? cents(expected) : null;
+      const opening = value ? cents(value, true) : null;
+      if (plan.cash && plan.opening !== opening) {
+        plan.cash = plan.cash.filter(item => item.currency !== 'BYN');
+        if (opening > 0) plan.cash.push({id: uid(), name: 'BYN · общий остаток', amount: opening, currency: 'BYN'});
+      }
+      plan.opening = opening;
+      if (expected !== undefined) plan.expected = expected ? cents(expected) : null;
     }));
 }
 function limitDialog(id) {
@@ -388,11 +415,14 @@ function debtDialog(id) {
     input('name', 'Название', debt?.name, 'maxlength="100" required') +
     amountInput('balance', 'Основной долг на указанную дату, BYN', debt?.balance) +
     input('from', 'Дата исходного остатка', debt?.from || today(), 'type="date" min="2000-01-01" max="9998-12-31" required') +
+    `<label class="check"><input type="checkbox" name="estimated" ${debt?.estimated ? 'checked' : ''}> Остаток приблизительный</label>
+    <label class="check"><input type="checkbox" name="priority" ${debt?.priority ? 'checked' : ''}> Высокий приоритет</label>` +
     empty('Платежи с этой даты уменьшают остаток на указанную часть основного долга.') + noteField(debt?.note, 2000),
     data => commit(draft => {
       const from = data.get('from');
       const item = {id: debt?.id || uid(), name: data.get('name').trim(), balance: cents(data.get('balance')),
-        from, note: data.get('note').trim(), history: Boolean(debt?.history && from === debt.from)};
+        from, note: data.get('note').trim(), estimated: data.has('estimated'), priority: data.has('priority'),
+        history: Boolean(debt?.history && from === debt.from)};
       const index = draft.debts.findIndex(row => row.id === id);
       if (index < 0) draft.debts.push(item); else draft.debts[index] = item;
     }),
@@ -443,7 +473,7 @@ fileInput.addEventListener('change', async () => {
         commit(draft => {
           for (const field of ['categories', 'plans', 'entries', 'goals', 'debts']) draft[field] = restored[field];
         });
-        key = history.at(-1) || systemDate();
+        key = Object.hasOwn(restored.plans, systemDate()) ? systemDate() : history.at(-1) || systemDate();
         location.hash = 'overview';
         notify('Копия восстановлена');
       }, 'Восстановить', button('export', 'Сохранить текущую копию'));
@@ -509,6 +539,10 @@ document.addEventListener('click', event => {
     category: categoryDialog,
     transfer: transferDialog,
     'copy-limits': copyLimits,
+    receive: () => {
+      const receipt = totals(state, key).receipts.find(item => item.id === id);
+      entryDialog(null, {type: 'income', amount: receipt.left, note: receipt.name, receipt: id});
+    },
     pay: () => {
       const line = totals(state, key).envelopes.find(item => item.id === id);
       entryDialog(null, {type: line.goal ? 'reserve' : 'expense', category: id,

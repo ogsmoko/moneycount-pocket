@@ -87,17 +87,30 @@ export function totals(state, key) {
   const envelopes = state.categories.map(category => {
     const limit = plan.limits[category.id] ?? null;
     const fact = used.get(category.id) || 0;
-    return { ...category, limit, fact, left: limit === null ? null : limit - fact, due: plan.due?.[category.id] };
+    return { ...category, limit, fact, left: limit === null ? null : limit - fact,
+      due: plan.due?.[category.id], note: plan.notes?.[category.id] };
   });
   const daily = envelopes.filter(line => line.daily && line.limit !== null);
   const remainingDays = Math.round((dateAt(periodBounds(key)[1]) - dateAt(today())) / 86400000) + 1;
-  const balance = (plan.opening ?? 0) + income - spent;
-  const free = balance - reserved;
-  const projected = plan.opening === null || plan.expected == null ? null :
-    free + Math.max(0, plan.expected - income) -
+  const sinceOpening = plan.asOf ? entries.filter(entry => entry.date >= plan.asOf) : entries;
+  const free = (plan.opening ?? 0) + sum(sinceOpening, entry => {
+    if (['income', 'release'].includes(entry.type)) return entry.amount;
+    if (['expense', 'reserve'].includes(entry.type)) return -entry.amount;
+    return 0;
+  });
+  const receipts = (plan.receipts || []).map(receipt => ({
+    ...receipt,
+    left: Math.max(0, receipt.amount - sum(entries.filter(entry => entry.receipt === receipt.id),
+      entry => entry.amount)),
+  }));
+  const confirmed = sum(receipts.filter(item => item.confirmed), item => item.left);
+  const unsettled = sum(receipts.filter(item => !item.confirmed), item => item.left);
+  const expected = plan.receipts?.length ? confirmed : Math.max(0, (plan.expected ?? 0) - income);
+  const projected = plan.opening === null || plan.expected == null && !plan.receipts?.length ? null :
+    free + expected -
     sum(envelopes.filter(line => line.left > 0), line => line.left);
   return {
-    plan, entries, income, spent, reserved, envelopes, balance, free, projected,
+    plan, entries, income, spent, reserved, envelopes, free, projected, receipts, confirmed, unsettled,
     dailyLeft: daily.length ? sum(daily, line => line.left) : null,
     days: key === periodKey(today()) ? remainingDays : null,
   };
@@ -127,7 +140,8 @@ export function validate(state) {
   require(unique(state.categories) && state.categories.every(category =>
     label(category.name, 100) && typeof category.daily === 'boolean' &&
     (!category.aliases || Array.isArray(category.aliases) && category.aliases.every(alias => label(alias, 100))) &&
-    (!category.goal || id(category.goal)) && (!category.debt || id(category.debt))),
+    (!category.goal || id(category.goal)) && (!category.debt || id(category.debt)) &&
+    (category.monthly == null || amount(category.monthly))),
   'В копии есть некорректные категории.');
   const categoryIds = new Set(state.categories.map(category => category.id));
   require(categoryIds.has('other'), 'В копии отсутствует категория «Прочее».');
@@ -136,6 +150,7 @@ export function validate(state) {
     (goal.note === undefined || typeof goal.note === 'string' && goal.note.length <= 2000)), 'Проверь цели в копии.');
   require(unique(state.debts) && state.debts.every(debt =>
     label(debt.name, 100) && amount(debt.balance) && date(debt.from) &&
+    (debt.estimated === undefined || typeof debt.estimated === 'boolean') &&
     (debt.note === undefined || typeof debt.note === 'string' && debt.note.length <= 2000)), 'Проверь долги в копии.');
   const goalIds = new Set(state.goals.map(goal => goal.id));
   const debtIds = new Set(state.debts.map(debt => debt.id));
@@ -144,6 +159,17 @@ export function validate(state) {
   require(record(state.plans) && Object.entries(state.plans).every(([key, plan]) =>
     month(key) && record(plan) && (plan.opening === null || amount(Math.abs(plan.opening)) && typeof plan.opening === 'number') &&
     (plan.expected == null || amount(plan.expected)) &&
+    (plan.asOf == null || date(plan.asOf) && periodKey(plan.asOf) === key) &&
+    (plan.cash == null || unique(plan.cash) && plan.cash.every(item =>
+      label(item.name, 100) && amount(item.amount) && ['BYN', 'USD'].includes(item.currency)) &&
+      (!plan.cash.some(item => item.currency === 'BYN') ||
+        sum(plan.cash.filter(item => item.currency === 'BYN'), item => item.amount) === plan.opening)) &&
+    (plan.receipts == null || unique(plan.receipts) && plan.receipts.every(item =>
+      label(item.name, 100) && amount(item.amount) && item.amount > 0 && typeof item.confirmed === 'boolean' &&
+      (item.note === undefined || label(item.note, 200)) &&
+      (!item.date || date(item.date) && periodKey(item.date) === key))) &&
+    (plan.notes == null || record(plan.notes) && Object.entries(plan.notes).every(([category, note]) =>
+      categoryIds.has(category) && label(note))) &&
     record(plan.limits) && Object.entries(plan.limits).every(([category, value]) => categoryIds.has(category) && amount(value)) &&
     (plan.due === undefined || record(plan.due) && Object.entries(plan.due).every(([category, value]) => categoryIds.has(category) && date(value))) &&
     (plan.history === undefined || typeof plan.history === 'boolean')), 'Проверь суммы или даты в плане.');
@@ -152,6 +178,8 @@ export function validate(state) {
     typeof entry.note === 'string' && entry.note.length <= 500 &&
     (!['expense', 'reserve'].includes(entry.type) || categoryIds.has(entry.category)) &&
     (!['reserve', 'goal_spend', 'release'].includes(entry.type) || goalIds.has(entry.goal)) &&
+    (!entry.receipt || entry.type === 'income' &&
+      state.plans[periodKey(entry.date)]?.receipts?.some(item => item.id === entry.receipt)) &&
     (!entry.debt || entry.type === 'expense' && debtIds.has(entry.debt) &&
       (entry.principal === undefined || amount(entry.principal) && entry.principal <= entry.amount))),
   'Проверь операции в копии.');

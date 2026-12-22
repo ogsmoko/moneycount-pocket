@@ -1,4 +1,4 @@
-const CACHE = 'moneycount-pocket-v2';
+const CACHE = 'moneycount-pocket-v3';
 const SHELL = ['./', 'index.html', 'styles.css', 'app.js', 'model.js', 'manifest.webmanifest',
   'icon-180.png', 'icon-192.png', 'icon-512.png', 'icon-maskable.png'];
 const allowed = new Set(SHELL.map(file => new URL(file, self.registration.scope).href));
