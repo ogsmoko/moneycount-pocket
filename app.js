@@ -189,7 +189,10 @@ function budget(view) {
   return heading('Бюджет') + period() + historical(view) + `<div class="grid"><div class="stack">
     ${section('Деньги на начало', empty(view.plan.opening === null ? 'Введи доступные деньги на 10-е число периода, без средств, уже отложенных в цели.' : `${money(view.plan.opening)} BYN · сумма без резервов`), button('opening', 'Изменить', 'text-button'))}
     ${section('Категории', view.envelopes.map(line => envelope(line)).join('') +
-      '<div class="actions">' + button('category', 'Категория') + button('transfer', 'Перенести лимит') + '</div>')}
+      '<div class="actions">' + button('category', 'Категория') + button('transfer', 'Перенести лимит') +
+      (Object.keys(view.plan.limits).length === 0 && state.plans[monthShift(key, -1)] &&
+        Object.keys(state.plans[monthShift(key, -1)].limits).length ?
+        button('copy-limits', 'Скопировать прошлые лимиты') : '') + '</div>')}
   </div><div class="stack">
     ${section('Накопления', state.goals.map(goal => {
       const saved = goalBalance(state.entries, goal.id);
@@ -341,18 +344,29 @@ function categoryDialog() {
     data => commit(draft => draft.categories.push({id: uid(), name: data.get('name').trim(), daily: data.has('daily')})));
 }
 function transferDialog() {
-  const plan = state.plans[key];
-  const sources = state.categories.filter(item => plan?.limits[item.id] > 0);
-  if (!sources.length) return notify('Задай хотя бы один лимит в бюджете.');
+  const sources = totals(state, key).envelopes.filter(item => item.left > 0);
+  if (!sources.length) return notify('В категориях нет свободного лимита для переноса.');
   dialog('Перенести лимит',
-    select('from', 'Из категории', sources.map(item => option(item.id, `${item.name} · ${money(plan.limits[item.id])} BYN`)).join('')) +
+    select('from', 'Из категории', sources.map(item => option(item.id, `${item.name} · доступно ${money(item.left)} BYN`)).join('')) +
     select('to', 'В категорию', option('', 'Выбрать категорию', '') + categoryOptions()) +
     amountInput('amount', 'Сумма, BYN') + empty('Перенос меняет план периода. Суммы расходов сохраняются.'),
     data => commit(draft => {
       const to = data.get('to');
       if (!to) throw new Error('Выбери категорию назначения.');
-      transfer(planOf(draft), data.get('from'), to, cents(data.get('amount')));
+      const from = data.get('from');
+      const amount = cents(data.get('amount'));
+      if (amount > totals(draft, key).envelopes.find(item => item.id === from).left) {
+        throw new Error('Сумма превышает свободный остаток лимита.');
+      }
+      transfer(planOf(draft), from, to, amount);
     }));
+}
+function copyLimits() {
+  dialog('Скопировать лимиты?',
+    empty('Возьмём суммы категорий из предыдущего периода. Начальный остаток, сроки платежей и операции нужно указать отдельно.'),
+    () => commit(draft => {
+      planOf(draft).limits = {...draft.plans[monthShift(key, -1)].limits};
+    }), 'Скопировать');
 }
 function goalDialog(id) {
   const goal = state.goals.find(item => item.id === id);
@@ -426,7 +440,9 @@ fileInput.addEventListener('change', async () => {
     dialog('Восстановить копию?',
       empty(`В файле ${restored.entries.length} операций, ${restored.goals.length} целей и ${restored.debts.length} долгов. Импорт заменит текущие записи и настройки бюджета.`),
       () => {
-        commit(draft => Object.assign(draft, restored));
+        commit(draft => {
+          for (const field of ['categories', 'plans', 'entries', 'goals', 'debts']) draft[field] = restored[field];
+        });
         key = history.at(-1) || systemDate();
         location.hash = 'overview';
         notify('Копия восстановлена');
@@ -492,6 +508,7 @@ document.addEventListener('click', event => {
     limit: () => limitDialog(id),
     category: categoryDialog,
     transfer: transferDialog,
+    'copy-limits': copyLimits,
     pay: () => {
       const line = totals(state, key).envelopes.find(item => item.id === id);
       entryDialog(null, {type: line.goal ? 'reserve' : 'expense', category: id,

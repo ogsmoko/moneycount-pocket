@@ -1,4 +1,4 @@
-const CACHE = 'moneycount-pocket-v1';
+const CACHE = 'moneycount-pocket-v2';
 const SHELL = ['./', 'index.html', 'styles.css', 'app.js', 'model.js', 'manifest.webmanifest',
   'icon-180.png', 'icon-192.png', 'icon-512.png', 'icon-maskable.png'];
 const allowed = new Set(SHELL.map(file => new URL(file, self.registration.scope).href));
@@ -15,7 +15,9 @@ self.addEventListener('activate', event => {
     .then(() => self.clients.claim()));
 });
 self.addEventListener('fetch', event => {
-  if (event.request.method !== 'GET' || !allowed.has(event.request.url)) return;
+  const url = new URL(event.request.url);
+  url.hash = '';
+  if (event.request.method !== 'GET' || !allowed.has(url.href)) return;
   event.respondWith(caches.open(CACHE).then(async cache =>
-    (await cache.match(event.request)) || fetch(event.request)));
+    (await cache.match(url.href)) || fetch(event.request)));
 });
