@@ -1,6 +1,6 @@
 import {
   blank, validate, periodKey, periodBounds, monthShift, today, addDays, cents,
-  totals, types, quickParse, goalBalance, debtBalance, transfer,
+  totals, types, quickParse, goalBalance, debtBalance, transfer, fundingProjection,
 } from './model.js';
 import {sameState, mergeStates, pairDevice, fetchCloud, saveCloud, revokeDevice} from './sync.js';
 
@@ -186,10 +186,35 @@ function overview(view) {
         empty('Укажи остаток на начало и план дохода, чтобы увидеть прогноз.') :
         `<div class="metric"><strong>${money(view.projected)} BYN</strong></div><p class="caption muted">Остаток с учётом ожидаемых поступлений и лимитов. Суммы с неопределённым сроком в прогноз не входят.</p>`,
         button('opening', 'Настроить', 'text-button'))}
+      ${projectOutlook()}
       ${section('Расходы по дням', chart(view.entries))}
       ${section('Платежи по плану', upcoming.slice(0, 4).map(line => envelope(line, true)).join('') || empty('В этом периоде нет неоплаченных платежей со сроком.'))}
     </div>
   </div>`;
+}
+function projectOutlook() {
+  const anchor = Object.keys(state.plans).sort().reverse().find(month => {
+    const outlook = state.plans[month].outlook;
+    return outlook && key >= month && key <= periodKey(outlook.checkpoints[1]);
+  });
+  if (!anchor) return '';
+  const forecast = fundingProjection(state, anchor);
+  const checkpoints = forecast.checkpoints.map((point, i) =>
+    `<h3 class="projection-title">${i ? 'С зарплатой' : 'До зарплаты'} · ${day(point.date)}</h3>` +
+    point.scenarios.map((scenario, j) => {
+      const detail = scenario.difference < 0
+        ? 'До взноса не хватает ' + money(-scenario.difference) + ' BYN'
+        : 'Сверх взноса ' + money(scenario.difference) + ' BYN';
+      const title = (j ? 'Вернуть весь долг' : 'Вернуть минимум 70%') +
+        ' · ещё ' + money(scenario.payment) + ' BYN';
+      return amountRow(title, scenario.available, 'BYN', detail);
+    }).join('') + (point.optional ? `<p class="caption muted">Если придут поступления без подтверждённого срока: ещё ${money(point.optional)} BYN.</p>` : '')
+  ).join('');
+  const milestones = forecast.milestones.map(step =>
+    `<div class="row"><div class="row-main"><strong>${esc(step.name)}</strong><small>${esc(step.note)}</small></div></div>`).join('');
+  return section(esc(forecast.title), `<p class="caption muted">Ориентир взноса · ${money(forecast.target)} BYN</p>
+    ${checkpoints}<p class="caption muted">${esc(forecast.note)}</p>
+    <details class="projection-details"><summary>Сроки оформления</summary>${milestones}</details>`);
 }
 function historical(view) {
   return view.plan.history ? '<p class="notice">Архивный период. Это данные переноса из прежней версии MoneyCount.</p>' : '';
@@ -223,7 +248,7 @@ function budget(view) {
         Object.keys(state.plans[monthShift(key, -1)].limits).length ?
         button('copy-limits', 'Скопировать прошлые лимиты') : '') + '</div>')}
   </div><div class="stack">
-    ${section('Накопления', state.goals.map(goal => {
+    ${section('Накопления', state.goals.filter(goal => !goal.history || view.plan.history).map(goal => {
       const saved = goalBalance(state.entries, goal.id);
       return `<button class="row row-button" data-action="goal" data-id="${esc(goal.id)}"><span class="row-main"><strong>${esc(goal.name)}</strong><small>${goal.target ? 'Цель ' + money(goal.target) + ' BYN' : 'Без целевой суммы'}${goal.deadline ? ' · до ' + day(goal.deadline) : ''}</small></span>
         <span class="row-value">${money(saved)}<small>BYN</small></span></button>
@@ -295,7 +320,8 @@ function entryDialog(original, preset = {}) {
   const debtOptions = option('', 'Без привязки', entry.debt || '') +
     state.debts.map(debt => option(debt.id, debt.name, entry.debt)).join('');
   const goalOptions = option('', 'Выбрать цель', entry.goal || '') +
-    state.goals.map(goal => option(goal.id, goal.name, entry.goal)).join('');
+    state.goals.filter(goal => !goal.history || goal.id === entry.goal || state.plans[key]?.history)
+      .map(goal => option(goal.id, goal.name, entry.goal)).join('');
   dialog(original ? 'Правка операции' : 'Новая операция',
     select('type', 'Тип операции', Object.entries(types).map(([id, name]) => option(id, name, entry.type)).join('')) +
     amountInput('amount', 'Сумма, BYN', entry.amount) +
@@ -326,10 +352,7 @@ function entryDialog(original, preset = {}) {
         }
       }
       if (type === 'income' && entry.source) next.source = entry.source;
-      if (type === 'income' && entry.receipt) {
-        if (periodKey(next.date) !== key) throw new Error('Дата должна попадать в период ожидаемого поступления.');
-        next.receipt = entry.receipt;
-      }
+      if (type === 'income' && entry.receipt) next.receipt = entry.receipt;
       saveEntry(next, original);
       notify('Операция сохранена');
     }, 'Сохранить', original ? button('delete', 'Удалить', 'text-button danger', entry.id) : '');
@@ -423,7 +446,7 @@ function goalDialog(id) {
       const item = {id: goal?.id || uid(), name: data.get('name').trim(), target: cents(data.get('target') || '0'),
         deadline: data.get('deadline'), note: data.get('note').trim()};
       const index = draft.goals.findIndex(row => row.id === id);
-      if (index < 0) draft.goals.push(item); else draft.goals[index] = item;
+      if (index < 0) draft.goals.push(item); else draft.goals[index] = {...draft.goals[index], ...item};
     }),
     'Сохранить', goal ? button('fund', 'Пополнить', 'secondary', goal.id) : '');
 }
@@ -564,7 +587,7 @@ document.addEventListener('click', event => {
     'copy-limits': copyLimits,
     receive: () => {
       const receipt = totals(state, key).receipts.find(item => item.id === id);
-      entryDialog(null, {type: 'income', amount: receipt.left, note: receipt.name, receipt: id});
+      entryDialog(null, {type: 'income', date: today(), amount: receipt.left, note: receipt.name, receipt: id});
     },
     pay: () => {
       const line = totals(state, key).envelopes.find(item => item.id === id);

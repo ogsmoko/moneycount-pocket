@@ -62,6 +62,9 @@ small, .muted { color: var(--muted); }
 .metric small { font-size: 13px; }
 .metrics { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 10px; }
 .caption { font-size: 13px; line-height: 1.45; margin-top: 9px; }
+.projection-title { margin-top: 16px; }
+.projection-details { margin-top: 13px; font-size: 14px; }
+.projection-details summary { cursor: pointer; min-height: 44px; align-content: center; color: var(--primary); }
 .notice { border-left: 3px solid var(--primary); padding: 9px 12px; background: var(--soft); border-radius: 4px 12px 12px 4px; font-size: 13px; line-height: 1.45; margin-bottom: 15px; }
 .primary, .secondary, .text-button { min-height: 44px; border-radius: 13px; padding: 0 13px; display: inline-flex; align-items: center; justify-content: center; gap: 7px; font-weight: 650; font-size: 14px; text-decoration: none; }
 .primary { background: var(--primary); color: var(--page); border: 1px solid transparent; }

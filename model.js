@@ -33,6 +33,11 @@ export const periodKey = date => date.slice(8) < '10'
   ? monthShift(date.slice(0, 7), -1) : date.slice(0, 7);
 export const periodBounds = key => [key + '-10', monthShift(key, 1) + '-09'];
 export const today = () => iso(new Date());
+const cashEffect = entry => {
+  if (['income', 'release'].includes(entry.type)) return entry.amount;
+  if (['expense', 'reserve'].includes(entry.type)) return -entry.amount;
+  return 0;
+};
 
 export function cents(text, signed = false) {
   const value = String(text).trim().replace(',', '.');
@@ -93,14 +98,10 @@ export function totals(state, key) {
   const daily = envelopes.filter(line => line.daily && line.limit !== null);
   const remainingDays = Math.round((dateAt(periodBounds(key)[1]) - dateAt(today())) / 86400000) + 1;
   const sinceOpening = plan.asOf ? entries.filter(entry => entry.date >= plan.asOf) : entries;
-  const free = (plan.opening ?? 0) + sum(sinceOpening, entry => {
-    if (['income', 'release'].includes(entry.type)) return entry.amount;
-    if (['expense', 'reserve'].includes(entry.type)) return -entry.amount;
-    return 0;
-  });
+  const free = (plan.opening ?? 0) + sum(sinceOpening, cashEffect);
   const receipts = (plan.receipts || []).map(receipt => ({
     ...receipt,
-    left: Math.max(0, receipt.amount - sum(entries.filter(entry => entry.receipt === receipt.id),
+    left: Math.max(0, receipt.amount - sum(state.entries.filter(entry => entry.receipt === receipt.id),
       entry => entry.amount)),
   }));
   const confirmed = sum(receipts.filter(item => item.confirmed), item => item.left);
@@ -123,6 +124,42 @@ export function goalBalance(entries, goal) {
 export const debtBalance = (entries, debt) =>
   debt.balance - sum(entries.filter(entry => entry.debt === debt.id && entry.date >= debt.from),
     entry => entry.principal || 0);
+
+export function fundingProjection(state, anchor) {
+  const setup = state.plans[anchor]?.outlook;
+  if (!setup) return null;
+  const debt = state.debts.find(item => item.id === setup.debt);
+  const goal = state.goals.find(item => item.id === setup.goal);
+  const checkpoints = setup.checkpoints.map(date => {
+    const settled = state.entries.filter(entry => entry.date <= date);
+    const endKey = periodKey(date);
+    let forecast = 0;
+    let optional = 0;
+    for (let key = anchor; key <= endKey; key = monthShift(key, 1)) {
+      const plan = state.plans[key];
+      if (!plan) continue;
+      if (plan.opening != null) { forecast = plan.opening; optional = 0; }
+      const since = plan.asOf || periodBounds(key)[0];
+      const entries = settled.filter(entry => periodKey(entry.date) === key);
+      forecast += sum(entries.filter(entry => entry.date >= since), cashEffect);
+      const remaining = totals({...state, entries: settled}, key);
+      for (const receipt of remaining.receipts.filter(item => (item.date || periodBounds(key)[1]) <= date)) {
+        if (receipt.confirmed) forecast += receipt.left;
+        else optional += receipt.left;
+      }
+      forecast -= sum(remaining.envelopes, line => Math.max(line.left || 0, 0));
+    }
+    const held = goalBalance(settled, goal.id);
+    const full = debtBalance(settled, debt);
+    const alreadyPaid = Math.max(0, debt.balance - full);
+    const minimum = Math.max(0, Math.min(full, setup.minimum - alreadyPaid));
+    return {date, optional, held, scenarios: [minimum, full].map(payment => {
+      const available = forecast + held - payment;
+      return {payment, available, difference: available - goal.target};
+    })};
+  });
+  return {...setup, target: goal.target, checkpoints};
+}
 
 const id = value => typeof value === 'string' && /^[\w-]{1,100}$/.test(value) &&
   !['__proto__', 'constructor', 'prototype'].includes(value);
@@ -170,16 +207,26 @@ export function validate(state) {
       (!item.date || date(item.date) && periodKey(item.date) === key))) &&
     (plan.notes == null || record(plan.notes) && Object.entries(plan.notes).every(([category, note]) =>
       categoryIds.has(category) && label(note))) &&
+    (plan.outlook == null || record(plan.outlook) && goalIds.has(plan.outlook.goal) &&
+      debtIds.has(plan.outlook.debt) && label(plan.outlook.title, 100) &&
+      amount(plan.outlook.minimum) && label(plan.outlook.note, 1600) &&
+      Array.isArray(plan.outlook.checkpoints) && plan.outlook.checkpoints.length === 2 &&
+      plan.outlook.checkpoints.every(day => date(day) && day >= key + '-10' && day <= monthShift(key, 6) + '-09') &&
+      plan.outlook.checkpoints[0] < plan.outlook.checkpoints[1] &&
+      Array.isArray(plan.outlook.milestones) && plan.outlook.milestones.every(item =>
+        record(item) && label(item.name, 100) && label(item.note, 350))) &&
     record(plan.limits) && Object.entries(plan.limits).every(([category, value]) => categoryIds.has(category) && amount(value)) &&
     (plan.due === undefined || record(plan.due) && Object.entries(plan.due).every(([category, value]) => categoryIds.has(category) && date(value))) &&
     (plan.history === undefined || typeof plan.history === 'boolean')), 'Проверь суммы или даты в плане.');
+  const plannedReceipts = Object.values(state.plans).flatMap(plan => plan.receipts || []);
+  require(unique(plannedReceipts), 'У планируемых поступлений должны быть разные идентификаторы.');
+  const receiptIds = new Set(plannedReceipts.map(receipt => receipt.id));
   require(unique(state.entries) && state.entries.every(entry =>
     date(entry.date) && Object.hasOwn(types, entry.type) && amount(entry.amount) && entry.amount > 0 &&
     typeof entry.note === 'string' && entry.note.length <= 500 &&
     (!['expense', 'reserve'].includes(entry.type) || categoryIds.has(entry.category)) &&
     (!['reserve', 'goal_spend', 'release'].includes(entry.type) || goalIds.has(entry.goal)) &&
-    (!entry.receipt || entry.type === 'income' &&
-      state.plans[periodKey(entry.date)]?.receipts?.some(item => item.id === entry.receipt)) &&
+    (!entry.receipt || entry.type === 'income' && receiptIds.has(entry.receipt)) &&
     (!entry.debt || entry.type === 'expense' && debtIds.has(entry.debt) &&
       (entry.principal === undefined || amount(entry.principal) && entry.principal <= entry.amount))),
   'Проверь операции в копии.');
