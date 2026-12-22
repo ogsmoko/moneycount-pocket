@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#f5f4ef">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self'; style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'none'; form-action 'none'">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="apple-touch-icon" href="icon-180.png">
+  <link rel="icon" href="icon-192.png">
+  <link rel="stylesheet" href="styles.css">
+  <title>MoneyCount</title>
+</head>
+<body>
+  <header class="top">
+    <div class="top-inner">
+      <a class="brand" href="#overview"><img src="icon-192.png" alt="" width="38" height="38">MoneyCount</a>
+      <button class="icon-button" data-action="settings" aria-label="Настройки" id="settings"></button>
+    </div>
+  </header>
+  <main id="main">
+    <noscript>Для MoneyCount нужно включить JavaScript в Safari.</noscript>
+  </main>
+  <footer class="dock">
+    <nav aria-label="Разделы приложения" id="nav"></nav>
+  </footer>
+  <dialog id="modal" aria-labelledby="modal-title">
+    <form id="editor">
+      <div class="modal-head"><h2 id="modal-title"></h2><button type="button" class="icon-button" data-action="close" aria-label="Закрыть">×</button></div>
+      <div id="fields"></div>
+      <p id="form-error" class="error" role="alert" hidden></p>
+      <div id="form-actions" class="actions"></div>
+    </form>
+  </dialog>
+  <input id="import-file" type="file" accept=".json,application/json" hidden>
+  <div id="toast" role="status" aria-live="polite" hidden></div>
+  <script type="module" src="app.js"></script>
+</body>
+</html>
