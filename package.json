@@ -1,0 +1,16 @@
+{
+  "name": "moneycount-pocket",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "esbuild dashboard.jsx --bundle --format=esm --target=safari16 --minify --outfile=dashboard.bundle.js"
+  },
+  "dependencies": {
+    "react": "19.3.1",
+    "react-dom": "19.3.1"
+  },
+  "devDependencies": {
+    "esbuild": "0.28.2"
+  }
+}

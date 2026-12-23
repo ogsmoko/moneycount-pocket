@@ -3,6 +3,7 @@ import {
   totals, types, quickParse, goalBalance, debtBalance, transfer, fundingProjection,
 } from './model.js';
 import {sameState, mergeStates, pairDevice, fetchCloud, saveCloud, revokeDevice} from './sync.js';
+import {mountDashboard} from './dashboard.bundle.js';
 
 const STORE = 'moneycount-pocket-v1';
 const DEVICE = 'moneycount-sync-device-v1';
@@ -127,19 +128,26 @@ function entryRow(entry) {
 }
 const latest = entries => entries.slice().reverse().sort((a, b) => b.date.localeCompare(a.date));
 
-function chart(entries) {
+function spendingData(entries) {
   const [start, end] = periodBounds(key);
   const last = key === systemDate() ? today() : end;
-  const dates = Array.from({length: 7}, (_, i) => addDays(last, i - 6));
   const byDay = new Map();
-  for (const entry of entries.filter(item => ['expense', 'goal_spend'].includes(item.type))) {
+  const categories = new Map();
+  for (const entry of entries) {
+    if (!['expense', 'goal_spend'].includes(entry.type)) continue;
     byDay.set(entry.date, (byDay.get(entry.date) || 0) + entry.amount);
+    const id = entry.category || 'reserve';
+    const item = categories.get(id) || {id, label: entry.category ? categoryName(id) : 'Из резерва', amount: 0};
+    item.amount += entry.amount;
+    categories.set(id, item);
   }
-  const max = Math.max(1, ...dates.map(date => byDay.get(date) || 0));
-  return '<div class="chart">' + dates.map(date => {
-    const amount = byDay.get(date) || 0;
-    return `<div class="chart-day" aria-label="${day(date)}: ${money(amount)} BYN" title="${day(date)} · ${money(amount)} BYN"><div class="chart-track"><div class="chart-bar" style="height:${date < start ? 0 : amount / max * 100}%"></div></div><small>${date.slice(-2)}</small></div>`;
-  }).join('') + '</div>';
+  return {
+    days: Array.from({length: 7}, (_, i) => {
+      const date = addDays(last, i - 6);
+      return {id: date, label: day(date), short: date.slice(-2), amount: date < start ? 0 : byDay.get(date) || 0};
+    }),
+    categories: [...categories.values()].sort((a, b) => b.amount - a.amount),
+  };
 }
 function envelope(line, allowPay = false) {
   const due = line.due && line.left > 0 ? (line.due < today() ? 'Просрочено с ' : 'До ') + day(line.due) : '';
@@ -154,67 +162,69 @@ function envelope(line, allowPay = false) {
       `<div class="row-value ${line.left < 0 ? 'danger' : ''}">${line.left === null ? '—' : money(line.left)}<small>${line.left === null ? '' : 'осталось'}</small></div>`}
   </div>${line.limit > 0 ? `<progress class="progress" aria-label="${esc(line.name)}" value="${Math.min(line.fact, line.limit)}" max="${line.limit}"></progress>` : ''}`;
 }
-function overview(view) {
+function overview(view, forecast) {
   const upcoming = view.envelopes.filter(line => line.due && line.left > 0).sort((a, b) => a.due.localeCompare(b.due));
   const number = view.plan.opening === null ? '—' : `${money(view.free)} <span>BYN</span>`;
-  const daily = view.dailyLeft !== null && view.days ? money(Math.floor(Math.max(view.dailyLeft, 0) / view.days)) : '—';
-  return heading('Обзор') + period() + historical(view) + `<div class="grid">
-    <div class="stack">
-      <section class="card hero">
-        <div class="hero-title">${icon('plan')} <span class="hero-label">Доступно в этом периоде</span></div>
-        <strong class="hero-amount">${number}</strong>
-        ${view.plan.opening === null ? button('opening', 'Указать остаток на начало', 'text-button') : `<small>Остаток ${view.plan.asOf ? 'на ' + day(view.plan.asOf) : 'на начало периода'} · ${money(view.plan.opening)} BYN</small>`}
-        <div class="hero-meta"><div><small>Доход за период</small><strong>${money(view.income)} BYN</strong></div><div><small>Расход за период</small><strong>${money(view.spent)} BYN</strong></div></div>
-      </section>
-      ${view.plan.cash?.length ? section('Где лежали деньги · ' + day(view.plan.asOf || periodBounds(key)[0]),
-        view.plan.cash.map(item => amountRow(item.name, item.amount, item.currency)).join('') +
-        '<p class="caption muted">Срез на указанную дату. Новые операции меняют общий остаток в BYN.</p>') : ''}
-      ${section('Быстрая запись', `<form id="quick" class="quick"><input name="quick" autocomplete="off" aria-label="Текст операции" placeholder="Кофе 7,50; бенз 60" required maxlength="1000"><button class="primary" type="submit">Разобрать</button></form>
-        <p class="caption muted">Проверь сумму и категорию перед сохранением.</p><p id="quick-error" class="error" role="alert" hidden></p>`)}
-      ${section('Последние операции', latest(view.entries).slice(0, 4).map(entryRow).join('') || empty('Новых записей в этом периоде пока нет.'), '<a class="text-button" href="#entries">Журнал</a>')}
-    </div>
-    <div class="stack">
-      ${view.receipts.length ? section('Ожидаемые поступления', view.receipts.map(item =>
-        amountRow(item.name, item.left || item.amount, 'BYN', item.left === 0 ? 'Получено' :
-          item.note || (item.date ? day(item.date) : 'Срок уточняется'),
-        item.left > 0 ? button('receive', 'Получено', 'text-button', item.id) : '')).join('') +
-        `<p class="caption muted">С ожидаемыми поступлениями · ${money(view.free + view.confirmed)} BYN
-        ${view.unsettled ? `<br>При поступлении всех сумм · ${money(view.free + view.confirmed + view.unsettled)} BYN` : ''}</p>`) : ''}
-      ${section('Повседневный бюджет', `<div class="metrics">${metric('В день, BYN', daily)}${metric('Остаток, BYN', view.dailyLeft === null ? '—' : money(view.dailyLeft))}</div>
-        <p class="caption muted">${view.dailyLeft === null ? 'Задай лимиты для повседневных категорий.' : view.days ? `До конца периода ${view.days} дн. В расчёт входят повседневные категории с лимитом.` : 'Дневной лимит доступен для текущего периода.'}</p>`, '<a class="text-button" href="#plan">План</a>')}
-      ${section('Прогноз на конец периода', view.projected === null ?
-        empty('Укажи остаток на начало и план дохода, чтобы увидеть прогноз.') :
-        `<div class="metric"><strong>${money(view.projected)} BYN</strong></div><p class="caption muted">Остаток с учётом ожидаемых поступлений и лимитов. Суммы с неопределённым сроком в прогноз не входят.</p>`,
-        button('opening', 'Настроить', 'text-button'))}
-      ${projectOutlook()}
-      ${section('Расходы по дням', chart(view.entries))}
-      ${section('Платежи по плану', upcoming.slice(0, 4).map(line => envelope(line, true)).join('') || empty('В этом периоде нет неоплаченных платежей со сроком.'))}
-    </div>
+  const daily = view.dailyLeft !== null && view.days ? `${money(Math.floor(Math.max(view.dailyLeft, 0) / view.days))} BYN` : '—';
+  const activeLimits = view.envelopes.filter(line => line.limit !== null);
+  const cap = activeLimits.reduce((sum, line) => sum + line.limit, 0);
+  const used = activeLimits.reduce((sum, line) => sum + line.fact, 0);
+  const usd = (view.plan.cash || []).filter(item => item.currency === 'USD').reduce((sum, item) => sum + item.amount, 0);
+  const journalLink = '<a class="text-button" href="#entries">Все операции</a>';
+  return heading('Обзор') + period() + historical(view) + `<div class="dashboard-layout">
+    <section class="card hero">
+      <div class="hero-title">${key === systemDate() ? 'Доступно сейчас' : 'Остаток периода'}</div>
+      <strong class="hero-amount">${number}</strong>
+      ${usd ? `<span class="currency-pill">+ ${money(usd)} USD</span>` : ''}
+      ${view.plan.opening === null ? button('opening', 'Указать остаток на начало', 'text-button') : ''}
+      <div class="hero-meta">
+        <div><small>Доходы</small><strong>+${money(view.income)} BYN</strong></div>
+        <div><small>Расходы</small><strong>−${money(view.spent)} BYN</strong></div>
+      </div>
+      ${view.plan.cash?.length ? `<details class="wallet-details"><summary>Карта и наличные · ${day(view.plan.asOf || periodBounds(key)[0])}</summary>
+        ${view.plan.cash.map(item => amountRow(item.name, item.amount, item.currency)).join('')}</details>` : ''}
+    </section>
+    <section class="card plan-summary">
+      <div class="section-head"><h2>План на период</h2><a class="text-button" href="#plan">Открыть ${icon('chevron')}</a></div>
+      <div class="metrics">${metric('В день', daily)}
+        ${metric('Прогноз остатка', view.projected === null ? '—' : money(view.projected) + ' BYN')}</div>
+      ${cap > 0 ? `<progress class="progress" value="${Math.min(used, cap)}" max="${cap}" aria-label="Использование лимитов"></progress>
+        <small>По лимитам использовано ${money(used)} из ${money(cap)} BYN</small>` : empty('Лимиты можно задать в плане.')}
+    </section>
+    <div id="spending-chart"></div>
+    ${forecast ? `<section class="card project-card">
+      <div class="section-head"><h2>${esc(forecast.title)}</h2></div>
+      <div id="forecast-chart"></div>
+      <details class="disclosure"><summary>Сроки оформления и допущения</summary>
+        <ol class="timeline">${forecast.milestones.map(step => `<li><strong>${esc(step.name)}</strong><small>${esc(step.note)}</small></li>`).join('')}</ol>
+        <p class="caption muted">${esc(forecast.note)}</p>
+      </details>
+    </section>` : ''}
+    <section class="card activity-card">
+      <div class="section-head"><h2>Последние операции</h2>${journalLink}</div>
+      ${latest(view.entries).slice(0, 3).map(entryRow).join('') || empty('За этот период операций пока нет.')}
+      <details class="disclosure"><summary>Быстрая запись текстом</summary>
+        <form id="quick" class="quick"><input name="quick" autocomplete="off" aria-label="Текст операции" placeholder="Кофе 7,50; бенз 60" required maxlength="1000"><button class="primary" type="submit">Разобрать</button></form>
+        <p id="quick-error" class="error" role="alert" hidden></p>
+      </details>
+    </section>
+    ${view.receipts.length || upcoming.length ? `<section class="card upcoming-card">
+      <div class="section-head"><h2>Ожидаемые операции</h2></div>
+      ${view.receipts.filter(item => item.left > 0).map(item => amountRow(item.name, item.left, 'BYN',
+        item.note || (item.date ? day(item.date) : 'Срок уточняется'), button('receive', 'Получено', 'text-button', item.id))).join('')}
+      ${upcoming.map(line => envelope(line, true)).join('') || (view.receipts.some(item => item.left > 0) ? '' : empty('Всё получено.'))}
+    </section>` : ''}
   </div>`;
 }
+
 function projectOutlook() {
   const anchor = Object.keys(state.plans).sort().reverse().find(month => {
     const outlook = state.plans[month].outlook;
     return outlook && key >= month && key <= periodKey(outlook.checkpoints[1]);
   });
-  if (!anchor) return '';
+  if (!anchor) return null;
   const forecast = fundingProjection(state, anchor);
-  const checkpoints = forecast.checkpoints.map((point, i) =>
-    `<h3 class="projection-title">${i ? 'С зарплатой' : 'До зарплаты'} · ${day(point.date)}</h3>` +
-    point.scenarios.map((scenario, j) => {
-      const detail = scenario.difference < 0
-        ? 'До взноса не хватает ' + money(-scenario.difference) + ' BYN'
-        : 'Сверх взноса ' + money(scenario.difference) + ' BYN';
-      const title = (j ? 'Вернуть весь долг' : 'Вернуть минимум 70%') +
-        ' · ещё ' + money(scenario.payment) + ' BYN';
-      return amountRow(title, scenario.available, 'BYN', detail);
-    }).join('') + (point.optional ? `<p class="caption muted">Если придут поступления без подтверждённого срока: ещё ${money(point.optional)} BYN.</p>` : '')
-  ).join('');
-  const milestones = forecast.milestones.map(step =>
-    `<div class="row"><div class="row-main"><strong>${esc(step.name)}</strong><small>${esc(step.note)}</small></div></div>`).join('');
-  return section(esc(forecast.title), `<p class="caption muted">Ориентир взноса · ${money(forecast.target)} BYN</p>
-    ${checkpoints}<p class="caption muted">${esc(forecast.note)}</p>
-    <details class="projection-details"><summary>Сроки оформления</summary>${milestones}</details>`);
+  return {...forecast, checkpoints: forecast.checkpoints.map(point => ({...point, label: day(point.date)}))};
 }
 function historical(view) {
   return view.plan.history ? '<p class="notice">Архивный период. Это данные переноса из прежней версии MoneyCount.</p>' : '';
@@ -242,7 +252,9 @@ function budget(view) {
   return heading('Бюджет') + period() + historical(view) + `<div class="grid"><div class="stack">
     ${section('Исходный остаток', empty(view.plan.opening === null ? 'Введи доступные деньги на начало периода, без средств, уже отложенных в цели.' :
       `${money(view.plan.opening)} BYN${view.plan.asOf ? ' на ' + day(view.plan.asOf) : ''} · сумма без резервов`), button('opening', 'Изменить', 'text-button'))}
-    ${section('Категории', view.envelopes.map(line => envelope(line)).join('') +
+    ${section('Категории', view.envelopes.filter(line => line.limit !== null || line.fact || line.note).map(line => envelope(line)).join('') +
+      (view.envelopes.some(line => line.limit === null && !line.fact && !line.note) ? `<details class="disclosure">
+        <summary>Остальные категории</summary>${view.envelopes.filter(line => line.limit === null && !line.fact && !line.note).map(line => envelope(line)).join('')}</details>` : '') +
       '<div class="actions">' + button('category', 'Категория') + button('transfer', 'Перенести лимит') +
       (Object.keys(view.plan.limits).length === 0 && state.plans[monthShift(key, -1)] &&
         Object.keys(state.plans[monthShift(key, -1)].limits).length ?
@@ -253,9 +265,9 @@ function budget(view) {
       return `<button class="row row-button" data-action="goal" data-id="${esc(goal.id)}"><span class="row-main"><strong>${esc(goal.name)}</strong><small>${goal.target ? 'Цель ' + money(goal.target) + ' BYN' : 'Без целевой суммы'}${goal.deadline ? ' · до ' + day(goal.deadline) : ''}</small></span>
         <span class="row-value">${money(saved)}<small>BYN</small></span></button>
         ${goal.target ? `<progress class="progress" aria-label="${esc(goal.name)}" value="${Math.min(saved, goal.target)}" max="${goal.target}"></progress>` : ''}`;
-    }).join('') || empty('Создай цель, чтобы отдельно учитывать деньги, которые ты отложил.'), button('goal', 'Добавить', 'text-button'))}
+    }).join('') || empty('Создай цель, чтобы отдельно учитывать деньги, которые ты отложил.'), button('goal', 'Новая цель', 'text-button'))}
     ${section('Долги', state.debts.map(debt => `<button class="row row-button" data-action="debt" data-id="${esc(debt.id)}"><span class="row-main"><strong>${esc(debt.name)}</strong><small>${debt.history ? 'Архивный остаток · ' : debt.estimated ? 'Примерный остаток · ' : 'Основной долг · '}${day(debt.from)}</small>${debt.priority ? '<small>Высокий приоритет</small>' : ''}</span><span class="row-value">${money(debtBalance(state.entries, debt))}<small>BYN</small></span></button>`).join('') ||
-      empty('Добавь основной долг. В платеже можно указать, сколько из суммы пошло на его погашение.'), button('debt', 'Добавить', 'text-button'))}
+      empty('Добавь основной долг. В платеже можно указать, сколько из суммы пошло на его погашение.'), button('debt', 'Новый долг', 'text-button'))}
   </div></div>`;
 }
 function settings() {
@@ -275,11 +287,13 @@ function settings() {
 function render() {
   const page = route();
   const view = totals(state, key);
-  $('#nav').innerHTML = ['overview', 'entries', 'new', 'plan'].map(tab => tab === 'new'
+  $('#nav').innerHTML = ['overview', 'new', 'entries'].map(tab => tab === 'new'
     ? `<button type="button" data-action="new"><span class="nav-icon">${icon('plus')}</span>Добавить</button>`
     : `<a href="#${tab}"${page === tab ? ' aria-current="page"' : ''}><span class="nav-icon">${icon(links[tab][1])}</span>${links[tab][0]}</a>`).join('');
-  const content = {overview, entries: journal, plan: budget, settings}[page](view);
+  const forecast = page === 'overview' ? projectOutlook() : null;
+  const content = page === 'overview' ? overview(view, forecast) : {entries: journal, plan: budget, settings}[page](view);
   main.innerHTML = (readError ? `<p class="notice" role="alert">${esc(readError)}</p>` : '') + content;
+  mountDashboard({period: key, forecast, spending: page === 'overview' ? spendingData(view.entries) : null});
   document.title = `${links[page][0]} · MoneyCount`;
 }
 
