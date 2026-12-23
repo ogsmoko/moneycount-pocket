@@ -164,42 +164,29 @@ function envelope(line, allowPay = false) {
 }
 function overview(view, forecast) {
   const upcoming = view.envelopes.filter(line => line.due && line.left > 0).sort((a, b) => a.due.localeCompare(b.due));
-  const number = view.plan.opening === null ? '—' : `${money(view.free)} <span>BYN</span>`;
   const daily = view.dailyLeft !== null && view.days ? `${money(Math.floor(Math.max(view.dailyLeft, 0) / view.days))} BYN` : '—';
-  const activeLimits = view.envelopes.filter(line => line.limit !== null);
-  const cap = activeLimits.reduce((sum, line) => sum + line.limit, 0);
-  const used = activeLimits.reduce((sum, line) => sum + line.fact, 0);
-  const usd = (view.plan.cash || []).filter(item => item.currency === 'USD').reduce((sum, item) => sum + item.amount, 0);
+  const hasLimits = view.envelopes.some(line => line.limit > 0);
   const journalLink = '<a class="text-button" href="#entries">Все операции</a>';
   return heading('Обзор') + period() + historical(view) + `<div class="dashboard-layout">
     <section class="card hero">
       <div class="hero-title">${key === systemDate() ? 'Доступно сейчас' : 'Остаток периода'}</div>
-      <strong class="hero-amount">${number}</strong>
-      ${usd ? `<span class="currency-pill">+ ${money(usd)} USD</span>` : ''}
+      <strong class="hero-amount" id="available-balance"></strong>
+      ${view.plan.cash?.some(item => item.currency === 'USD' && item.amount > 0) ? '<div id="usd-badge"></div>' : ''}
       ${view.plan.opening === null ? button('opening', 'Указать остаток на начало', 'text-button') : ''}
       <div class="hero-meta">
         <div><small>Доходы</small><strong>+${money(view.income)} BYN</strong></div>
         <div><small>Расходы</small><strong>−${money(view.spent)} BYN</strong></div>
       </div>
-      ${view.plan.cash?.length ? `<details class="wallet-details"><summary>Карта и наличные · ${day(view.plan.asOf || periodBounds(key)[0])}</summary>
-        ${view.plan.cash.map(item => amountRow(item.name, item.amount, item.currency)).join('')}</details>` : ''}
+      ${view.plan.cash?.length ? '<div id="wallet-details"></div>' : ''}
     </section>
     <section class="card plan-summary">
       <div class="section-head"><h2>План на период</h2><a class="text-button" href="#plan">Открыть ${icon('chevron')}</a></div>
       <div class="metrics">${metric('В день', daily)}
         ${metric('Прогноз остатка', view.projected === null ? '—' : money(view.projected) + ' BYN')}</div>
-      ${cap > 0 ? `<progress class="progress" value="${Math.min(used, cap)}" max="${cap}" aria-label="Использование лимитов"></progress>
-        <small>По лимитам использовано ${money(used)} из ${money(cap)} BYN</small>` : empty('Лимиты можно задать в плане.')}
+      ${hasLimits ? '<div id="plan-allocation"></div>' : empty('Лимиты можно задать в плане.')}
     </section>
     <div id="spending-chart"></div>
-    ${forecast ? `<section class="card project-card">
-      <div class="section-head"><h2>${esc(forecast.title)}</h2></div>
-      <div id="forecast-chart"></div>
-      <details class="disclosure"><summary>Сроки оформления и допущения</summary>
-        <ol class="timeline">${forecast.milestones.map(step => `<li><strong>${esc(step.name)}</strong><small>${esc(step.note)}</small></li>`).join('')}</ol>
-        <p class="caption muted">${esc(forecast.note)}</p>
-      </details>
-    </section>` : ''}
+    ${forecast ? '<div id="forecast-chart"></div>' : ''}
     <section class="card activity-card">
       <div class="section-head"><h2>Последние операции</h2>${journalLink}</div>
       ${latest(view.entries).slice(0, 3).map(entryRow).join('') || empty('За этот период операций пока нет.')}
@@ -293,7 +280,18 @@ function render() {
   const forecast = page === 'overview' ? projectOutlook() : null;
   const content = page === 'overview' ? overview(view, forecast) : {entries: journal, plan: budget, settings}[page](view);
   main.innerHTML = (readError ? `<p class="notice" role="alert">${esc(readError)}</p>` : '') + content;
-  mountDashboard({period: key, forecast, spending: page === 'overview' ? spendingData(view.entries) : null});
+  const dashboard = {period: key, forecast};
+  if (page === 'overview') {
+    const cash = view.plan.cash || [];
+    const limits = view.envelopes.filter(line => line.limit !== null);
+    const cap = limits.reduce((sum, line) => sum + line.limit, 0);
+    dashboard.spending = spendingData(view.entries);
+    dashboard.balance = view.plan.opening === null ? null : view.free;
+    dashboard.usd = cash.filter(item => item.currency === 'USD').reduce((sum, item) => sum + item.amount, 0);
+    dashboard.wallet = cash.length ? {cash, label: day(view.plan.asOf || periodBounds(key)[0])} : null;
+    dashboard.allocation = cap > 0 ? {cap, used: limits.reduce((sum, line) => sum + line.fact, 0)} : null;
+  }
+  mountDashboard(dashboard);
   document.title = `${links[page][0]} · MoneyCount`;
 }
 

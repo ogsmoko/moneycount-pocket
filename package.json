@@ -7,6 +7,10 @@
     "build": "esbuild dashboard.jsx --bundle --format=esm --target=safari16 --minify --outfile=dashboard.bundle.js"
   },
   "dependencies": {
+    "@radix-ui/react-collapsible": "1.2.6",
+    "@radix-ui/react-progress": "1.2.5",
+    "@radix-ui/react-tabs": "1.2.6",
+    "motion": "15.0.3",
     "react": "19.3.1",
     "react-dom": "19.3.1"
   },

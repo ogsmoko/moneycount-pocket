@@ -52,7 +52,7 @@ small, .muted { color: var(--muted); }
 .hero-label, .hero small { color: var(--hero-muted); }
 .hero-title { display: flex; align-items: center; gap: 9px; font-size: 14px; }
 .hero-amount { display: block; font-size: clamp(36px, 11vw, 68px); font-weight: 770; letter-spacing: -.075em; line-height: 1.1; margin: 6px 0 10px; overflow-wrap: anywhere; }
-.hero-amount span { font-size: .38em; color: var(--lime); letter-spacing: 0; margin-left: .2em; }
+.hero-amount .balance-currency { font-size: .38em; color: var(--lime); letter-spacing: 0; margin-left: .2em; }
 .hero-meta { display: grid; grid-template-columns: repeat(2, minmax(0,1fr)); gap: 10px; border-top: 1px solid #e0f0dd35; padding-top: 14px; margin-top: 18px; }
 .hero-meta div, .metric { display: grid; gap: 4px; }
 .hero-meta strong { font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
@@ -207,7 +207,7 @@ h1 { font-size: clamp(34px, 7vw, 52px); line-height: 1.09; }
   min-height: 44px; border: 1px solid transparent; border-radius: 10px; background: transparent;
   color: var(--muted); font-size: 13px; font-weight: 650;
 }
-.segmented button[aria-pressed=true] {
+.segmented button[data-state=active] {
   color: var(--primary); background: var(--surface); border-color: var(--line); box-shadow: 0 1px 4px #241c3910;
 }
 .chart-view { min-height: 151px; padding-top: 11px; }
@@ -264,8 +264,8 @@ h1 { font-size: clamp(34px, 7vw, 52px); line-height: 1.09; }
 @media (min-width: 780px) {
   .dashboard-layout { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 17px; }
   .dashboard-layout .hero { padding: 23px; }
-  .dashboard-layout:has(.project-card) .project-card { grid-column: 2; grid-row: 2 / span 2; }
-  .dashboard-layout:has(.project-card) .activity-card { grid-column: 1; }
+  .dashboard-layout:has(#forecast-chart) #forecast-chart { grid-column: 2; grid-row: 2 / span 2; }
+  .dashboard-layout:has(#forecast-chart) .activity-card { grid-column: 1; }
 }
 @media (prefers-reduced-motion: no-preference) {
   .trend-fill { animation: rise-bar .42s cubic-bezier(.2,.7,.25,1) both; }
@@ -275,4 +275,53 @@ h1 { font-size: clamp(34px, 7vw, 52px); line-height: 1.09; }
   @keyframes rise-bar { from { transform: scaleY(.12); } }
   @keyframes reveal { from { opacity: .35; transform: translateY(4px); } }
   @keyframes sheet-in { from { opacity: .3; transform: translateY(9px); } }
+}
+
+.visually-hidden {
+  position: absolute; width: 1px; height: 1px; margin: -1px;
+  border: 0; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap;
+}
+.number-ticker { display: inline-block; font-variant-numeric: tabular-nums; }
+#plan-allocation {
+  display: flex; align-items: center; gap: 10px; margin-top: 12px;
+  border-top: 1px solid var(--line); padding-top: 9px;
+}
+#plan-allocation small { line-height: 1.35; }
+#plan-allocation strong { color: var(--ink); font-weight: 700; }
+@property --ring-drawn {
+  syntax: "<percentage>";
+  inherits: false;
+  initial-value: 0%;
+}
+.allocation-ring {
+  --ring-drawn: var(--ring-value);
+  display: grid; place-items: center; flex: 0 0 46px; height: 46px; border-radius: 50%;
+  background: conic-gradient(var(--primary) var(--ring-drawn), var(--surface) 0);
+  position: relative; isolation: isolate;
+}
+.allocation-ring::before {
+  content: ''; position: absolute; inset: 4px; border-radius: inherit;
+  background: var(--soft); z-index: -1;
+}
+.allocation-ring strong { font-size: 12px; font-variant-numeric: tabular-nums; }
+.collapse-trigger {
+  width: 100%; display: flex; justify-content: space-between; align-items: center; gap: 8px;
+  padding: 0; min-height: 44px; border: 0; background: transparent;
+  text-align: left; font-size: 13px; font-weight: 650; color: var(--primary);
+}
+.wallet-details .collapse-trigger { color: #f0e7ff; }
+.collapse-chevron { font-size: 19px; }
+.collapse-trigger[data-state=open] .collapse-chevron { transform: rotate(180deg); }
+.collapse-content { overflow: hidden; }
+.meter { overflow: hidden; height: 6px; border-radius: 99px; background: var(--soft); }
+.meter-fill { width: 100%; height: 100%; background: var(--primary); border-radius: inherit; }
+.meter.funded .meter-fill { background: var(--mint); }
+.scenario .meter { grid-column: 1 / -1; margin-top: 2px; }
+@media (prefers-reduced-motion: no-preference) {
+  .allocation-ring { animation: draw-ring .45s ease-out both; }
+  .meter-fill { transition: transform .35s ease-out; }
+  .collapse-chevron { transition: transform .2s ease; }
+  .collapse-content[data-state=open] { animation: expand-content .22s ease-out; }
+  @keyframes draw-ring { from { --ring-drawn: 0%; } }
+  @keyframes expand-content { from { height: 0; } to { height: var(--radix-collapsible-content-height); } }
 }

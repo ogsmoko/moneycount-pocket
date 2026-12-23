@@ -1,15 +1,19 @@
 import React, {useState} from 'react';
 import {createRoot} from 'react-dom/client';
+import {Badge, Card, Collapsible, Progress, Tabs, TabsContent, TabsList, TabsTrigger} from './ui.jsx';
+import {AnimatedCircularProgressBar, NumberTicker} from './magic.jsx';
 
 const format = new Intl.NumberFormat('ru-BY', {maximumFractionDigits: 2});
 const money = value => format.format(value / 100);
 const tones = ['violet', 'mint', 'peach', 'blue', 'rose'];
 
-function Switch({label, items, active, choose}) {
-  return <div className="segmented" role="group" aria-label={label}>
-    {items.map((item, index) => <button key={item} type="button" aria-pressed={index === active}
-      onClick={() => choose(index)}>{item}</button>)}
-  </div>;
+function SegmentedTabs({label, items}) {
+  return <Tabs defaultValue={items[0].id}>
+    <TabsList aria-label={label}>
+      {items.map(item => <TabsTrigger key={item.id} value={item.id}>{item.label}</TabsTrigger>)}
+    </TabsList>
+    {items.map(item => <TabsContent key={item.id} value={item.id} className={item.className}>{item.content}</TabsContent>)}
+  </Tabs>;
 }
 
 function Bars({days}) {
@@ -47,31 +51,28 @@ function Breakdown({items}) {
 }
 
 function Spending({spending}) {
-  const [mode, choose] = useState(0);
-  return <section className="card spending-card">
+  return <Card className="spending-card">
     <div className="section-head"><h2>Расходы</h2></div>
-    <Switch label="Вид графика расходов" items={['7 дней', 'Категории']} active={mode} choose={choose} />
-    <div className="chart-view" key={mode}>{mode ? <Breakdown items={spending.categories} /> : <Bars days={spending.days} />}</div>
-  </section>;
+    <SegmentedTabs label="Вид графика расходов" items={[
+      {id: 'days', label: '7 дней', className: 'chart-view', content: <Bars days={spending.days} />},
+      {id: 'categories', label: 'Категории', className: 'chart-view', content: <Breakdown items={spending.categories} />},
+    ]} />
+  </Card>;
 }
 
-function Forecast({forecast}) {
-  const [time, choose] = useState(0);
-  const point = forecast.checkpoints[time];
+function Scenarios({point, target}) {
   const title = scenario => scenario.difference < 0
     ? 'Не хватает ' + money(-scenario.difference) + ' BYN'
     : 'После взноса ' + money(scenario.difference) + ' BYN';
   return <>
-    <div className="target-line"><span>Первоначальный взнос</span><strong>{money(forecast.target)} BYN</strong></div>
-    <Switch label="Дата прогноза" items={['До зарплаты', 'С зарплатой']} active={time} choose={choose} />
-    <div className="scenarios" key={time}>
+    <div className="scenarios">
       <small className="muted">К {point.label}</small>
       {point.scenarios.map((scenario, index) => <div className="scenario" key={index}>
         <div><strong>{index ? 'Вернуть весь долг' : 'Вернуть минимум 70%'}</strong>
           <small>Осталось вернуть {money(scenario.payment)} BYN</small></div>
         <strong className="scenario-amount">{money(scenario.available)} BYN</strong>
-        <progress className={scenario.difference < 0 ? 'progress' : 'progress funded'} aria-label={title(scenario)}
-          value={Math.max(0, Math.min(scenario.available, forecast.target))} max={forecast.target || 1} />
+        <Progress className={scenario.difference < 0 ? '' : 'funded'} aria-label={title(scenario)}
+          value={scenario.available} max={target || 1} />
         <small>{title(scenario)}</small>
       </div>)}
     </div>
@@ -79,12 +80,54 @@ function Forecast({forecast}) {
   </>;
 }
 
-const mounted = new Map();
+function Forecast({forecast}) {
+  return <Card className="project-card">
+    <div className="section-head"><h2>{forecast.title}</h2></div>
+    <div className="target-line"><span>Первоначальный взнос</span><strong>{money(forecast.target)} BYN</strong></div>
+    <SegmentedTabs label="Дата прогноза" items={forecast.checkpoints.map((point, index) => ({
+      id: point.date, label: index ? 'С зарплатой' : 'До зарплаты',
+      content: <Scenarios point={point} target={forecast.target} />,
+    }))} />
+    <Collapsible title="Сроки оформления и допущения" className="disclosure">
+      <ol className="timeline">{forecast.milestones.map(step => <li key={step.name}>
+        <strong>{step.name}</strong><small>{step.note}</small>
+      </li>)}</ol>
+      <p className="caption muted">{forecast.note}</p>
+    </Collapsible>
+  </Card>;
+}
 
-export function mountDashboard({period, spending, forecast}) {
+function Balance({value, previous}) {
+  return value === null ? '—' : <><NumberTicker value={value / 100} startValue={previous / 100} /> <span className="balance-currency">BYN</span></>;
+}
+function Wallet({cash, label}) {
+  return <Collapsible title={'Карта и наличные · ' + label} className="wallet-details">
+    {cash.map(item => <div className="row" key={item.id}>
+      <span className="row-main"><strong>{item.name}</strong></span>
+      <span className="row-value">{money(item.amount)}<small>{item.currency}</small></span>
+    </div>)}
+  </Collapsible>;
+}
+function Allocation({used, cap}) {
+  return <>
+    <AnimatedCircularProgressBar value={used} max={cap} />
+    <small>По лимитам использовано<br /><strong>{money(used)} из {money(cap)} BYN</strong></small>
+  </>;
+}
+
+const mounted = new Map();
+let previousBalance = null;
+
+export function mountDashboard({period, spending, forecast, balance, usd, wallet, allocation}) {
+  const previous = previousBalance?.period === period ? previousBalance.value : balance;
+  if (balance !== undefined) previousBalance = {period, value: balance};
   const panels = [
     ['spending-chart', spending && <Spending key={period} spending={spending} />],
     ['forecast-chart', forecast && <Forecast key={period} forecast={forecast} />],
+    ['available-balance', balance !== undefined && <Balance value={balance} previous={previous ?? balance} />],
+    ['usd-badge', usd > 0 && <Badge className="currency-pill">+ {money(usd)} USD</Badge>],
+    ['wallet-details', wallet && <Wallet {...wallet} />],
+    ['plan-allocation', allocation && <Allocation {...allocation} />],
   ];
   for (const [id, element] of panels) {
     const node = document.getElementById(id);
