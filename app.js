@@ -42,6 +42,7 @@ let cloudTimer;
 let cloudStatus = 'Устройство пока не подключено.';
 const links = {
   overview: ['Обзор', 'home'], entries: ['Журнал', 'list'], plan: ['Бюджет', 'plan'],
+  spending: ['Расходы', 'list'], project: ['Участок', 'plan'],
   settings: ['Настройки', 'settings'],
 };
 const paths = {
@@ -162,46 +163,33 @@ function envelope(line, allowPay = false) {
       `<div class="row-value ${line.left < 0 ? 'danger' : ''}">${line.left === null ? '—' : money(line.left)}<small>${line.left === null ? '' : 'осталось'}</small></div>`}
   </div>${line.limit > 0 ? `<progress class="progress" aria-label="${esc(line.name)}" value="${Math.min(line.fact, line.limit)}" max="${line.limit}"></progress>` : ''}`;
 }
-function overview(view, forecast) {
-  const upcoming = view.envelopes.filter(line => line.due && line.left > 0).sort((a, b) => a.due.localeCompare(b.due));
-  const daily = view.dailyLeft !== null && view.days ? `${money(Math.floor(Math.max(view.dailyLeft, 0) / view.days))} BYN` : '—';
-  const hasLimits = view.envelopes.some(line => line.limit > 0);
-  const journalLink = '<a class="text-button" href="#entries">Все операции</a>';
-  return heading('Обзор') + period() + historical(view) + `<div class="dashboard-layout">
-    <section class="card hero">
-      <div class="hero-title">${key === systemDate() ? 'Доступно сейчас' : 'Остаток периода'}</div>
-      <strong class="hero-amount" id="available-balance"></strong>
-      ${view.plan.cash?.some(item => item.currency === 'USD' && item.amount > 0) ? '<div id="usd-badge"></div>' : ''}
-      ${view.plan.opening === null ? button('opening', 'Указать остаток на начало', 'text-button') : ''}
-      <div class="hero-meta">
-        <div><small>Доходы</small><strong>+${money(view.income)} BYN</strong></div>
-        <div><small>Расходы</small><strong>−${money(view.spent)} BYN</strong></div>
-      </div>
-      ${view.plan.cash?.length ? '<div id="wallet-details"></div>' : ''}
-    </section>
-    <section class="card plan-summary">
-      <div class="section-head"><h2>План на период</h2><a class="text-button" href="#plan">Открыть ${icon('chevron')}</a></div>
-      <div class="metrics">${metric('В день', daily)}
-        ${metric('Прогноз остатка', view.projected === null ? '—' : money(view.projected) + ' BYN')}</div>
-      ${hasLimits ? '<div id="plan-allocation"></div>' : empty('Лимиты можно задать в плане.')}
-    </section>
-    <div id="spending-chart"></div>
-    ${forecast ? '<div id="forecast-chart"></div>' : ''}
-    <section class="card activity-card">
-      <div class="section-head"><h2>Последние операции</h2>${journalLink}</div>
-      ${latest(view.entries).slice(0, 3).map(entryRow).join('') || empty('За этот период операций пока нет.')}
-      <details class="disclosure"><summary>Быстрая запись текстом</summary>
-        <form id="quick" class="quick"><input name="quick" autocomplete="off" aria-label="Текст операции" placeholder="Кофе 7,50; бенз 60" required maxlength="1000"><button class="primary" type="submit">Разобрать</button></form>
-        <p id="quick-error" class="error" role="alert" hidden></p>
-      </details>
-    </section>
-    ${view.receipts.length || upcoming.length ? `<section class="card upcoming-card">
-      <div class="section-head"><h2>Ожидаемые операции</h2></div>
-      ${view.receipts.filter(item => item.left > 0).map(item => amountRow(item.name, item.left, 'BYN',
-        item.note || (item.date ? day(item.date) : 'Срок уточняется'), button('receive', 'Получено', 'text-button', item.id))).join('')}
-      ${upcoming.map(line => envelope(line, true)).join('') || (view.receipts.some(item => item.left > 0) ? '' : empty('Всё получено.'))}
-    </section>` : ''}
-  </div>`;
+function overview(viewFilter) {
+  return '<h1 class="visually-hidden">Обзор</h1>' + period() + historical(viewFilter) + '<div id="snapshot-dashboard"></div>';
+}
+
+function quickEntry() {
+  return `<details class="disclosure"><summary>Быстрая запись текстом</summary>
+    <form id="quick" class="quick"><input name="quick" autocomplete="off" aria-label="Текст операции" placeholder="Кофе 7,50; бенз 60" required maxlength="1000"><button class="primary" type="submit">Разобрать</button></form>
+    <p id="quick-error" class="error" role="alert" hidden></p>
+  </details>`;
+}
+
+function budgetDetails(view) {
+  const bills = view.envelopes.filter(line => line.due && line.left > 0).sort((a, b) => a.due.localeCompare(b.due));
+  const receipts = view.receipts.filter(item => item.left > 0);
+  const upcoming = receipts.map(item => amountRow(item.name, item.left, 'BYN',
+    item.note || (item.date ? day(item.date) : 'Срок уточняется'),
+    button('receive', 'Получено', 'text-button', item.id))).join('') + bills.map(line => envelope(line, true)).join('');
+  const daily = view.dailyLeft !== null && view.days ? money(Math.floor(Math.max(view.dailyLeft, 0) / view.days)) + ' BYN' : '—';
+  const projected = view.projected === null ? '—' : money(view.projected) + ' BYN';
+  return section('На этот период', `<div class="metrics">${metric('В день', daily)}${metric('Прогноз остатка', projected)}</div>
+    ${view.plan.cash?.length ? '<div id="wallet-details"></div>' : ''}<div id="plan-allocation"></div>`) +
+    (upcoming ? section('Ожидаемые операции', upcoming) : '');
+}
+
+function insightPage(title, host) {
+  return `<a class="back-link" href="#overview">${icon('back')} Обзор</a>` + heading(title) + period() +
+    `<div id="${host}"></div>`;
 }
 
 function projectOutlook() {
@@ -226,7 +214,7 @@ function journal(view) {
       <label>Поиск<input type="search" id="search" placeholder="Описание или категория" value="${esc(search)}"></label>
       <label>Тип<select id="type-filter">${option('', 'Все операции', filter)}${Object.entries(types).map(([id, name]) => option(id, name, filter)).join('')}</select></label>
     </div>
-    <div id="results">${results(view)}</div>`);
+    <div id="results">${results(view)}</div>${quickEntry()}`);
 }
 function results(view) {
   const query = search.trim().toLocaleLowerCase('ru');
@@ -237,6 +225,7 @@ function results(view) {
 }
 function budget(view) {
   return heading('Бюджет') + period() + historical(view) + `<div class="grid"><div class="stack">
+    ${budgetDetails(view)}
     ${section('Исходный остаток', empty(view.plan.opening === null ? 'Введи доступные деньги на начало периода, без средств, уже отложенных в цели.' :
       `${money(view.plan.opening)} BYN${view.plan.asOf ? ' на ' + day(view.plan.asOf) : ''} · сумма без резервов`), button('opening', 'Изменить', 'text-button'))}
     ${section('Категории', view.envelopes.filter(line => line.limit !== null || line.fact || line.note).map(line => envelope(line)).join('') +
@@ -277,17 +266,34 @@ function render() {
   $('#nav').innerHTML = ['overview', 'new', 'entries'].map(tab => tab === 'new'
     ? `<button type="button" data-action="new"><span class="nav-icon">${icon('plus')}</span>Добавить</button>`
     : `<a href="#${tab}"${page === tab ? ' aria-current="page"' : ''}><span class="nav-icon">${icon(links[tab][1])}</span>${links[tab][0]}</a>`).join('');
-  const forecast = page === 'overview' ? projectOutlook() : null;
-  const content = page === 'overview' ? overview(view, forecast) : {entries: journal, plan: budget, settings}[page](view);
+  const forecast = ['overview', 'project'].includes(page) ? projectOutlook() : null;
+  const content = {
+    overview, entries: journal, plan: budget, settings,
+    spending: () => insightPage('Расходы', 'spending-chart'),
+    project: () => insightPage('Участок', 'forecast-chart') +
+      (forecast ? '' : section('Прогноз', empty('Для выбранного периода прогноза пока нет.'))),
+  }[page](view);
+  document.body.dataset.page = page;
   main.innerHTML = (readError ? `<p class="notice" role="alert">${esc(readError)}</p>` : '') + content;
   const dashboard = {period: key, forecast};
   if (page === 'overview') {
     const cash = view.plan.cash || [];
+    const goal = state.goals.find(item => item.id === forecast?.goal) ??
+      state.goals.find(item => item.id === 'land_down_payment');
+    dashboard.snapshot = {
+      balance: view.plan.opening === null ? null : view.free,
+      balanceLabel: key === systemDate() ? 'Доступно сейчас' : 'Остаток периода',
+      usd: cash.filter(item => item.currency === 'USD').reduce((sum, item) => sum + item.amount, 0),
+      spent: view.spent,
+      days: spendingData(view.entries).days,
+      goal: goal ? {saved: goalBalance(state.entries, goal.id), target: goal.target} : null,
+    };
+  }
+  if (page === 'spending') dashboard.spending = spendingData(view.entries);
+  if (page === 'plan') {
+    const cash = view.plan.cash || [];
     const limits = view.envelopes.filter(line => line.limit !== null);
     const cap = limits.reduce((sum, line) => sum + line.limit, 0);
-    dashboard.spending = spendingData(view.entries);
-    dashboard.balance = view.plan.opening === null ? null : view.free;
-    dashboard.usd = cash.filter(item => item.currency === 'USD').reduce((sum, item) => sum + item.amount, 0);
     dashboard.wallet = cash.length ? {cash, label: day(view.plan.asOf || periodBounds(key)[0])} : null;
     dashboard.allocation = cap > 0 ? {cap, used: limits.reduce((sum, line) => sum + line.fact, 0)} : null;
   }

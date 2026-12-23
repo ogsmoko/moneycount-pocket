@@ -115,17 +115,64 @@ function Allocation({used, cap}) {
   </>;
 }
 
+function MiniBars({days}) {
+  const max = Math.max(1, ...days.map(item => item.amount));
+  return <div className="snapshot-bars" aria-hidden="true">
+    {days.map(item => <span key={item.id} style={{'--fill': item.amount / max * 100 + '%'}} />)}
+  </div>;
+}
+
+function OverviewSnapshot({snapshot, forecast, previous}) {
+  const {balance, balanceLabel, usd, spent, days, goal} = snapshot;
+  const payday = forecast?.checkpoints.at(-1);
+  const arrow = <span className="snapshot-arrow" aria-hidden="true">↗</span>;
+  return <div className="snapshot-grid">
+    <Card className="snapshot-balance">
+      <a href="#plan" className="snapshot-link">
+        <h2>{balanceLabel}</h2>
+        <strong className="snapshot-value"><Balance value={balance} previous={previous} /></strong>
+        {usd > 0 && <Badge className="snapshot-usd">+ {money(usd)} USD</Badge>}
+        {balance === null && <small>Указать в бюджете</small>}
+        <span className="visually-hidden">Открыть бюджет</span>{arrow}
+      </a>
+    </Card>
+    <Card className="snapshot-spend">
+      <a href="#spending" className="snapshot-link">
+        <h2>Расходы за период</h2>
+        <strong className="snapshot-value">{money(spent)} <span>BYN</span></strong>
+        <MiniBars days={days} />
+        {arrow}
+      </a>
+    </Card>
+    <Card className="snapshot-goal">
+      <a href={forecast ? '#project' : '#plan'} className="snapshot-link">
+        <h2>Участок</h2>
+        {goal ? <>
+          <strong className="snapshot-value">{money(goal.saved)} <span>из {money(goal.target)} BYN</span></strong>
+          <small>Отложено на взнос</small>
+          {goal.target > 0 && <AnimatedCircularProgressBar value={Math.max(0, goal.saved)} max={goal.target}
+            label="Накоплено на участок" unit="от взноса" />}
+        </> : <small>Цель по взносу можно добавить в бюджете</small>}
+        {payday && <div className="snapshot-forecast">
+          <small>Прогноз к {payday.label}</small><strong>{money(payday.scenarios[0].available)} BYN</strong>
+        </div>}
+        {arrow}
+      </a>
+    </Card>
+  </div>;
+}
+
 const mounted = new Map();
 let previousBalance = null;
 
-export function mountDashboard({period, spending, forecast, balance, usd, wallet, allocation}) {
-  const previous = previousBalance?.period === period ? previousBalance.value : balance;
-  if (balance !== undefined) previousBalance = {period, value: balance};
+export function mountDashboard({period, spending, forecast, snapshot, wallet, allocation}) {
+  const previous = previousBalance?.period === period ? previousBalance.value : snapshot?.balance;
+  if (snapshot) previousBalance = {period, value: snapshot.balance};
   const panels = [
+    ['snapshot-dashboard', snapshot && <OverviewSnapshot key={period} snapshot={snapshot} forecast={forecast}
+      previous={previous ?? snapshot.balance} />],
     ['spending-chart', spending && <Spending key={period} spending={spending} />],
     ['forecast-chart', forecast && <Forecast key={period} forecast={forecast} />],
-    ['available-balance', balance !== undefined && <Balance value={balance} previous={previous ?? balance} />],
-    ['usd-badge', usd > 0 && <Badge className="currency-pill">+ {money(usd)} USD</Badge>],
     ['wallet-details', wallet && <Wallet {...wallet} />],
     ['plan-allocation', allocation && <Allocation {...allocation} />],
   ];

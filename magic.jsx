@@ -28,11 +28,11 @@ export function NumberTicker({value, startValue = value}) {
 }
 
 // Magic UI Animated Circular Progress Bar, rendered with a CSS conic gradient.
-export function AnimatedCircularProgressBar({value, max}) {
+export function AnimatedCircularProgressBar({value, max, label = 'Использование лимитов', unit = 'от лимитов'}) {
   const percent = Math.round(value / max * 100);
-  return <div className="allocation-ring" role="progressbar" aria-label="Использование лимитов"
+  return <div className="allocation-ring" role="progressbar" aria-label={label}
     aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.min(percent, 100)}
-    aria-valuetext={`${percent}% от лимитов`} style={{'--ring-value': Math.min(percent, 100) + '%'}}>
+    aria-valuetext={`${percent}% ${unit}`} style={{'--ring-value': Math.min(percent, 100) + '%'}}>
     <strong aria-hidden="true">{percent}%</strong>
   </div>;
 }
